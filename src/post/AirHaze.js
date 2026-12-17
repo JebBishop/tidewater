@@ -71,7 +71,7 @@ fn sunShadowHard( P: vec3f ) -> f32 {
 
 export class AirHaze {
 
-	constructor( { depthTexture, underwater, atmosphere, sky = null, clouds = null, terrain = null, csm = null } ) {
+	constructor( { depthTexture, underwater, atmosphere, sky = null, clouds = null, terrain = null, csm = null, fog = null } ) {
 
 		this.depthTexture = depthTexture;
 		this.uw = underwater;
@@ -80,6 +80,9 @@ export class AirHaze {
 		this.clouds = clouds;
 		this.terrain = terrain;
 		this.csm = csm;
+		// optional patchy fog banks (Convoy): an object with `.module` defining
+		// fn fogBanksDepth( cam: vec3f, dir: vec3f, dist: f32 ) -> f32 (extra optical depth along the ray)
+		this.fog = fog;
 
 		this.uniforms = new UniformBlock( 'HazeParams', {
 			// haze (1 = ~20 km visibility at sea level). Default: a humid tropical day, ~12 km: the far side
@@ -197,7 +200,7 @@ export class AirHaze {
 
 		const hard = shadowModule.code.includes( 'fn sunShadowHard' ) ? shadowModule : hardShadowFallback;
 		return [ commonModule, this.uw.module, this.atmosphere && this.atmosphere.module, this.sky && this.sky.module,
-			this.clouds && this.clouds.module, this.terrain && this.terrain.module, hard ];
+			this.clouds && this.clouds.module, this.terrain && this.terrain.module, this.fog && this.fog.module, hard ];
 
 	}
 
@@ -207,6 +210,7 @@ export class AirHaze {
 			HZ_CLOUDS: this.clouds && this.clouds.module ? 1 : 0,
 			HZ_TERRAIN: this.terrain && this.terrain.module ? 1 : 0,
 			HZ_MOON: this.sky && this.sky.module ? 1 : 0,
+			HZ_FOG: this.fog && this.fog.module ? 1 : 0,
 		};
 
 	}
@@ -375,6 +379,16 @@ fn hazeApply( uv: vec2f, c: vec4f ) -> vec4f {
 				let T = exp( - tau );
 				out = out * T + fog * ( 1.0 - T ) * ( 1.0 - fSun * ( 1.0 - h ) );
 			}
+#if HZ_FOG
+			// ---- fog banks: a low, patchy layer that hides ships and the horizon (sky pixels too)
+			{
+				let fd = fogBanksDepth( underwaterParams.camPos, dir, select( dist, 1e5, sky ) );
+				let Tf = exp( - fd );
+				// fog is a grey version of the horizon sky, a little brighter toward the sun
+				let fogCol = mix( fog, vec3f( luminance( fog ) ), 0.75 ) * ( 0.8 + 0.2 * fSun );
+				out = out * Tf + fogCol * ( 1.0 - Tf );
+			}
+#endif
 
 			// ---- sun shafts: depth-aware upsample of the half resolution march
 			if ( hazeParams.shafts > 0.0 ) {
